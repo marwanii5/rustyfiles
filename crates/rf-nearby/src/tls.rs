@@ -67,9 +67,9 @@ impl ClientCertVerifier for AnyCert {
 /// The QUIC transport: windows large enough that one connection fills a gigabit link (the defaults are made for the internet).
 fn transport() -> Arc<quinn::TransportConfig> {
     let mut t = quinn::TransportConfig::default();
-    t.stream_receive_window(quinn::VarInt::from_u32(16 << 20));
-    t.receive_window(quinn::VarInt::from_u32(64 << 20));
-    t.send_window(64 << 20);
+    t.stream_receive_window(quinn::VarInt::from_u32(32 << 20));
+    t.receive_window(quinn::VarInt::from_u32(128 << 20));
+    t.send_window(128 << 20);
     t.max_concurrent_uni_streams(quinn::VarInt::from_u32(64));
     t.keep_alive_interval(Some(std::time::Duration::from_secs(5)));
     t.max_idle_timeout(Some(quinn::VarInt::from_u32(30_000).into()));

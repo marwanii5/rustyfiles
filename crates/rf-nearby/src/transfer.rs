@@ -12,7 +12,7 @@ use crate::proto::{self, Answer, Done, FileHeader, Hello, Item, Outcome, PairCon
 use crate::{EstimateSource, Inner, Offer, SpeedResult, TransferResult, Visibility};
 
 /// Files sent at once, each on its own stream.
-const PARALLEL: usize = 4;
+const PARALLEL: usize = 6;
 const CHUNK: usize = 1 << 20;
 /// What the sender reads and the receiver writes at a time.
 const BLOCK: usize = 4 << 20;
@@ -141,10 +141,10 @@ async fn send_inner(inner: &Arc<Inner>, tid: u64, addrs: &[SocketAddr], peer_id:
     for (index, (item, source)) in items.iter().zip(&sources).enumerate() {
         let Some(source) = source.clone() else { continue };
         let offset = answer.resume.get(index).copied().unwrap_or(0).min(item.size);
-        let (conn, sem, done) = (conn.clone(), sem.clone(), done.clone());
+        let (inner, conn, sem, done) = (inner.clone(), conn.clone(), sem.clone(), done.clone());
         tasks.push(tokio::spawn(async move {
             let _permit = sem.acquire_owned().await?;
-            send_file(&conn, index as u32, &source, offset, &done).await
+            send_file(&inner, tid, &conn, index as u32, &source, offset, &done).await
         }));
     }
     let mut hashes = vec![String::new(); items.len()];
@@ -172,7 +172,7 @@ async fn send_inner(inner: &Arc<Inner>, tid: u64, addrs: &[SocketAddr], peer_id:
 /// Sends one file from `offset` on a stream of its own; returns its BLAKE3 (of the whole file).
 /// Sends one file from `offset` on a stream of its own; returns its BLAKE3 (of the whole file). The file is read and hashed on a thread
 /// of its own in big blocks, a few ahead of the network: reading it through the runtime a megabyte at a time cost a fifth of the speed.
-async fn send_file(conn: &quinn::Connection, index: u32, path: &Path, offset: u64, done: &AtomicU64) -> anyhow::Result<String> {
+async fn send_file(inner: &Arc<Inner>, tid: u64, conn: &quinn::Connection, index: u32, path: &Path, offset: u64, done: &AtomicU64) -> anyhow::Result<String> {
     let mut stream = conn.open_uni().await?;
     proto::write_frame(&mut stream, &FileHeader { index, offset }).await?;
     let (tx, mut rx) = tokio::sync::mpsc::channel::<Vec<u8>>(4);
@@ -209,6 +209,15 @@ async fn send_file(conn: &quinn::Connection, index: u32, path: &Path, offset: u6
         Ok(hasher.finalize().to_hex().to_string())
     });
     while let Some(buf) = rx.recv().await {
+        while inner.is_paused(tid) {
+            if inner.was_cancelled(tid) {
+                return Err(anyhow!("cancelled"));
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        if inner.was_cancelled(tid) {
+            return Err(anyhow!("cancelled"));
+        }
         stream.write_all(&buf).await?;
         done.fetch_add(buf.len() as u64, Ordering::Relaxed);
     }

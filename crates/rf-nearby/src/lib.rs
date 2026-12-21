@@ -211,6 +211,7 @@ impl Nearby {
             speed_tests: Mutex::new(SpeedTests::default()),
             conns: Mutex::new(HashMap::new()),
             cancelled: Mutex::new(HashSet::new()),
+            paused: Mutex::new(HashSet::new()),
             next: AtomicU64::new(1),
             discovery: Mutex::new(None),
             cfg: config,
@@ -445,9 +446,22 @@ impl Nearby {
     /// Stops a transfer (either side). Its end is still reported, with `cancelled`.
     pub fn cancel(&self, transfer: u64) {
         self.inner.cancelled.lock().unwrap_or_else(|e| e.into_inner()).insert(transfer);
+        self.inner.paused.lock().unwrap_or_else(|e| e.into_inner()).remove(&transfer);
         if let Some(c) = self.inner.conns.lock().unwrap_or_else(|e| e.into_inner()).get(&transfer) {
             c.close(3u32.into(), b"cancelled");
         }
+    }
+
+    /// Pauses an outgoing transfer locally. No protocol frame is sent, so older peers need no change.
+    pub fn pause(&self, transfer: u64) {
+        if !self.inner.was_cancelled(transfer) {
+            self.inner.paused.lock().unwrap_or_else(|e| e.into_inner()).insert(transfer);
+        }
+    }
+
+    /// Lets a paused outgoing transfer continue.
+    pub fn resume(&self, transfer: u64) {
+        self.inner.paused.lock().unwrap_or_else(|e| e.into_inner()).remove(&transfer);
     }
 
     /// Stops advertising, listening and every transfer. The handle is of no use afterwards.
@@ -530,6 +544,7 @@ pub(crate) struct Inner {
     speed_tests: Mutex<SpeedTests>,
     conns: Mutex<HashMap<u64, quinn::Connection>>,
     cancelled: Mutex<HashSet<u64>>,
+    paused: Mutex<HashSet<u64>>,
     next: AtomicU64,
     discovery: Mutex<Option<discovery::Discovery>>,
 }
@@ -637,10 +652,15 @@ impl Inner {
 
     pub(crate) fn forget_transfer(&self, tid: u64) {
         self.conns.lock().unwrap_or_else(|e| e.into_inner()).remove(&tid);
+        self.paused.lock().unwrap_or_else(|e| e.into_inner()).remove(&tid);
     }
 
     pub(crate) fn was_cancelled(&self, tid: u64) -> bool {
         self.cancelled.lock().unwrap_or_else(|e| e.into_inner()).contains(&tid)
+    }
+
+    pub(crate) fn is_paused(&self, tid: u64) -> bool {
+        self.paused.lock().unwrap_or_else(|e| e.into_inner()).contains(&tid)
     }
 
     pub(crate) fn addrs_of(&self, peer_id: &str) -> Option<Vec<SocketAddr>> {
